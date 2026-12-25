@@ -50,21 +50,28 @@ def enabled_buttons(app: dict, state: str) -> list[dict]:
     return [w for w in buttons if w.get("action") and str(w.get("action")).strip()]
 
 
-def reachable_button_names(app: dict) -> set[str]:
-    """Unique button names across states the coverage walk can enter."""
+def reachable_states(app: dict) -> set[str]:
+    """States the coverage walk can enter from initial via associated buttons."""
     seen_states: set[str] = set()
     queue = [app["initial"]]
-    names: set[str] = set()
     while queue:
         state = queue.pop(0)
         if state in seen_states:
             continue
         seen_states.add(state)
         for w in enabled_buttons(app, state):
-            names.add(w["name"])
             nxt = w.get("next")
             if nxt and nxt not in seen_states:
                 queue.append(nxt)
+    return seen_states
+
+
+def reachable_button_names(app: dict) -> set[str]:
+    """Unique button names across states the coverage walk can enter."""
+    names: set[str] = set()
+    for state in reachable_states(app):
+        for w in enabled_buttons(app, state):
+            names.add(w["name"])
     return names
 
 
@@ -148,7 +155,7 @@ def click_all(app: dict, watched: Path, inject_crash: bool) -> list[dict]:
         if choice is None:
             # Local dead-end: jump to any reachable state that still has unvisited buttons.
             progressed = False
-            for sid, _sdef in app["states"].items():
+            for sid in reachable_states(app):
                 leftover = policy_pick(enabled_buttons(app, sid), visited, roles=BUTTON)
                 if leftover is not None:
                     state = sid

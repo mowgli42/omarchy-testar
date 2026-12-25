@@ -6,6 +6,7 @@
 #   ./scripts/nested-seat.sh status
 #   ./scripts/nested-seat.sh run -- <command...>
 #   ./scripts/nested-seat.sh stop
+#   ./scripts/nested-seat.sh preflight
 #
 # Nested start keeps the host WAYLAND_DISPLAY so Aquamarine nests as a client,
 # and clears HYPRLAND_INSTANCE_SIGNATURE so the child creates wayland-N + its
@@ -24,12 +25,73 @@ die() { echo "nested-seat: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing $1"; }
 
 verify_config() {
-  need Hyprland
+  local config_only="${1:-0}"
   [[ -f "$CONF" ]] || die "missing config $CONF"
+  if [[ "$config_only" == "1" ]]; then
+    # CI / ubuntu-latest: no Hyprland package required for config-only smoke.
+    grep -q '^monitor' "$CONF" || die "config missing monitor directive in $CONF"
+    echo "nested-seat: config present ($CONF)"
+    return 0
+  fi
+  need Hyprland
   if Hyprland -h 2>&1 | grep -q -- '--verify-config'; then
     Hyprland --verify-config -c "$CONF" >/dev/null || die "config verification failed"
   fi
   echo "nested-seat: config ok ($CONF)"
+}
+
+check_cmd() {
+  local bin="$1" hint="$2"
+  if command -v "$bin" >/dev/null 2>&1; then
+    echo "nested-seat preflight: ok $bin"
+    return 0
+  fi
+  echo "nested-seat preflight: missing $bin — $hint" >&2
+  return 1
+}
+
+preflight() {
+  local failed=0
+  check_cmd Hyprland "install: pacman -S hyprland" || failed=1
+  check_cmd hyprctl "ships with hyprland" || failed=1
+  check_cmd grim "install: pacman -S grim (live PNG capture)" || failed=1
+  check_cmd ydotool "install: pacman -S ydotool; enable ydotoold" || failed=1
+  if [[ -r /dev/uinput ]]; then
+    echo "nested-seat preflight: ok /dev/uinput (readable)"
+  else
+    echo "nested-seat preflight: /dev/uinput not readable — add user to input group or set udev perms for ydotoold" >&2
+    failed=1
+  fi
+  if /usr/bin/python3 -c 'import gi; gi.require_version("Atspi","2.0"); from gi.repository import Atspi; Atspi.init()' 2>/dev/null; then
+    echo "nested-seat preflight: ok pyatspi (/usr/bin/python3)"
+  else
+    echo "nested-seat preflight: pyatspi unavailable — pacman -S at-spi2-core python-gobject; use /usr/bin/python3 for live AT-SPI" >&2
+    failed=1
+  fi
+  verify_config 0 || failed=1
+  if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+    echo "nested-seat preflight: no WAYLAND_DISPLAY (start from a graphical Hyprland session)" >&2
+    failed=1
+  else
+    echo "nested-seat preflight: host WAYLAND_DISPLAY=${WAYLAND_DISPLAY}"
+  fi
+  if [[ -f "$ENV_FILE" ]]; then
+    # shellcheck disable=SC1090
+    source "$ENV_FILE"
+    if [[ "${HYPRLAND_INSTANCE_SIGNATURE:-}" == "${OMARCHY_TESTAR_HOST_HYPR:-}" ]]; then
+      echo "nested-seat preflight: nested signature equals host — restart nested seat" >&2
+      failed=1
+    else
+      echo "nested-seat preflight: nested instance ${HYPRLAND_INSTANCE_SIGNATURE:-?} on ${WAYLAND_DISPLAY:-?}"
+    fi
+  else
+    echo "nested-seat preflight: nested seat not started — run: $0 start" >&2
+    failed=1
+  fi
+  if [[ "$failed" -ne 0 ]]; then
+    die "preflight failed — fix the items above before live click-alls"
+  fi
+  echo "nested-seat: preflight ok"
 }
 
 is_running() {
@@ -170,7 +232,7 @@ smoke() {
   if [[ "${1:-}" == "--config-only" ]]; then
     config_only=1
   fi
-  verify_config
+  verify_config "$config_only"
   if [[ "$config_only" -eq 1 ]]; then
     echo "nested-seat: smoke config-only ok"
     return 0
@@ -206,6 +268,7 @@ cmd="${1:-}"
 shift || true
 case "$cmd" in
   smoke) smoke "${1:-}" ;;
+  preflight) preflight ;;
   start) start_seat ;;
   stop) stop_seat ;;
   status) status_seat ;;
@@ -213,6 +276,7 @@ case "$cmd" in
   *)
     cat <<EOF
 usage: $0 smoke [--config-only]
+       $0 preflight
        $0 start|stop|status
        $0 run -- <command...>
 EOF

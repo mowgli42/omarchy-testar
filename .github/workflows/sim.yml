@@ -32,6 +32,12 @@ jobs:
             echo "expected non-zero exit on crash injection" >&2
             exit 1
           fi
+      - name: Logic audit self-test
+        run: python3 sim/logic_audit.py --self-test
+      - name: GUI exercise self-test
+        run: python3 sim/exercise.py --self-test
+      - name: P1 live-seat unit tests
+        run: python3 -m unittest sim/test_p1_live_seat.py -v
       - name: Upload JUnit
         if: always()
         uses: actions/upload-artifact@v4

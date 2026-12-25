@@ -17,7 +17,14 @@ Omarchy-testar must not inject clicks into the host Hyprland seat. Exploration r
 ./scripts/nested-seat.sh smoke
 ```
 
-Starts nested Hyprland (if needed) and proves `hyprctl` answers on the **nested** instance signature / `wayland-2` (host stays on `wayland-1`). Use `--config-only` in CI when a compositor must not start.
+Starts nested Hyprland (if needed) and proves `hyprctl` answers on the **nested** instance signature / `wayland-2` (host stays on `wayland-1`). Use `--config-only` in CI when a compositor must not start (no `Hyprland` binary required).
+
+## Preflight (live laptop)
+
+```bash
+./scripts/nested-seat.sh start
+./scripts/nested-seat.sh preflight   # Hyprland, grim, ydotool, uinput, pyatspi, nested isolation
+```
 
 ## Actuator
 
@@ -42,7 +49,7 @@ source seat/nested/runtime/env
 | Path | Role |
 |------|------|
 | `seat/nested/hyprland.conf` | Minimal nested config (no host keybinds) |
-| `scripts/nested-seat.sh` | start / stop / status / smoke / run |
+| `scripts/nested-seat.sh` | start / stop / status / smoke / preflight / run |
 | `scripts/live-actuator-smoke.sh` | nested AT-SPI click proof |
 | `scripts/live-atspi-scrape.sh` | nested live AT-SPI scrape |
 | `scripts/live-plugin-click-all.py` | summon + AT-SPI click-all + PNGs |

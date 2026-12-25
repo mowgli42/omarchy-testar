@@ -84,11 +84,18 @@ def _gi_atspi():
         ) from exc
 
 
-def scrape_live(app_name: str | None = None) -> list[dict]:
+def scrape_live_nodes(
+    app_name: str | None = None,
+    *,
+    max_depth: int = 64,
+) -> list[dict]:
+    """Raw AT-SPI nodes (buttons and other mapped roles) for exploration."""
     Atspi = _gi_atspi()
     nodes: list[dict] = []
 
-    def walk(acc, path: str) -> None:
+    def walk(acc, path: str, depth: int) -> None:
+        if depth > max_depth:
+            return
         try:
             role = acc.get_role_name() or ""
             name = acc.get_name() or ""
@@ -107,7 +114,7 @@ def scrape_live(app_name: str | None = None) -> list[dict]:
                 continue
             if child is None:
                 continue
-            walk(child, f"{path}/{i}")
+            walk(child, f"{path}/{i}", depth + 1)
 
     desktop = Atspi.get_desktop(0)
     for i in range(desktop.get_child_count()):
@@ -117,8 +124,65 @@ def scrape_live(app_name: str | None = None) -> list[dict]:
         label = app.get_name() or f"app-{i}"
         if app_name and app_name.lower() not in label.lower():
             continue
-        walk(app, label)
-    return nodes_to_actions(nodes)
+        walk(app, label, 0)
+    return nodes
+
+
+def scrape_live(app_name: str | None = None) -> list[dict]:
+    return nodes_to_actions(scrape_live_nodes(app_name))
+
+
+def discover_interactive_actions(
+    actions: list[dict],
+    *,
+    clicked: set[str],
+    max_steps: int,
+) -> list[dict]:
+    """Deterministic next buttons to exercise from a scraped action list."""
+    pool = [
+        a
+        for a in actions
+        if a.get("role") == "button" and a.get("name") and a["name"] not in clicked
+    ]
+    pool.sort(key=lambda a: (a.get("name", ""), a.get("path") or ""))
+    return pool[: max(0, max_steps - len(clicked))]
+
+
+def explore_fixture_actions(
+    nodes: list[dict],
+    *,
+    max_depth: int = 64,
+    max_steps: int = 32,
+) -> list[str]:
+    """Fixture/mock tree walk: button names in click order (stdlib-only for tests)."""
+    trimmed: list[dict] = []
+    nested = any((n.get("children") for n in nodes))
+
+    def walk(node: dict, depth: int) -> None:
+        if depth > max_depth:
+            return
+        trimmed.append(
+            {"role": node.get("role", ""), "name": node.get("name", ""), "path": node.get("path")}
+        )
+        for child in node.get("children") or []:
+            walk(child, depth + 1)
+
+    if nested:
+        for n in nodes:
+            walk(n, 0)
+    else:
+        trimmed = list(nodes)
+    actions = nodes_to_actions(trimmed)
+    clicked: set[str] = set()
+    order: list[str] = []
+    while len(order) < max_steps:
+        batch = discover_interactive_actions(actions, clicked=clicked, max_steps=max_steps)
+        if not batch:
+            break
+        for a in batch:
+            clicked.add(a["name"])
+            order.append(a["name"])
+    return order
 
 
 def find_button(name: str, app_name: str | None = None):
