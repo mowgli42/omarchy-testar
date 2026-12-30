@@ -31,6 +31,7 @@ ROLE_MAP = {
     "dialog": "dialog",
     "alert": "dialog",
     "frame": "dialog",
+    "panel": "dialog",
 }
 
 
@@ -84,10 +85,20 @@ def _gi_atspi():
         ) from exc
 
 
+def _app_pid_ok(app, pid: int | None) -> bool:
+    if pid is None:
+        return True
+    try:
+        return int(app.get_process_id()) == int(pid)
+    except Exception:
+        return False
+
+
 def scrape_live_nodes(
     app_name: str | None = None,
     *,
     max_depth: int = 64,
+    pid: int | None = None,
 ) -> list[dict]:
     """Raw AT-SPI nodes (buttons and other mapped roles) for exploration."""
     Atspi = _gi_atspi()
@@ -121,6 +132,8 @@ def scrape_live_nodes(
         app = desktop.get_child_at_index(i)
         if app is None:
             continue
+        if not _app_pid_ok(app, pid):
+            continue
         label = app.get_name() or f"app-{i}"
         if app_name and app_name.lower() not in label.lower():
             continue
@@ -128,8 +141,54 @@ def scrape_live_nodes(
     return nodes
 
 
-def scrape_live(app_name: str | None = None) -> list[dict]:
-    return nodes_to_actions(scrape_live_nodes(app_name))
+def scrape_live(app_name: str | None = None, *, pid: int | None = None) -> list[dict]:
+    return nodes_to_actions(scrape_live_nodes(app_name, pid=pid))
+
+
+def select_plugin_actions(
+    nodes: list[dict],
+    *,
+    launchers: set[str],
+    include_panels: set[str],
+    exclude_panels: set[str] | None = None,
+    exclude_names: set[str] | None = None,
+) -> list[dict]:
+    """Keep buttons that belong to one summoned plugin surface."""
+    exclude_panels = exclude_panels or set()
+    exclude_names = exclude_names or set()
+    include_paths = [
+        str(n.get("path") or "")
+        for n in nodes
+        if str(n.get("name") or "") in include_panels and n.get("path")
+    ]
+    exclude_paths = [
+        str(n.get("path") or "")
+        for n in nodes
+        if str(n.get("name") or "") in exclude_panels and n.get("path")
+    ]
+    selected: list[dict] = []
+    for node in nodes:
+        if map_role(node.get("role", "")) != "button":
+            continue
+        name = str(node.get("name") or "").strip()
+        path = str(node.get("path") or "")
+        if not name or name in exclude_names:
+            continue
+        if any(path == p or path.startswith(p + "/") for p in exclude_paths):
+            continue
+        in_panel = any(path == p or path.startswith(p + "/") for p in include_paths)
+        if include_panels and name not in launchers and not in_panel:
+            continue
+        selected.append(
+            {
+                "role": "button",
+                "name": name,
+                "action": "click",
+                "source": node.get("source", "atspi"),
+                "path": path,
+            }
+        )
+    return selected
 
 
 def discover_interactive_actions(
@@ -185,24 +244,30 @@ def explore_fixture_actions(
     return order
 
 
-def find_button(name: str, app_name: str | None = None):
+def find_button(
+    name: str,
+    app_name: str | None = None,
+    *,
+    pid: int | None = None,
+    path: str | None = None,
+):
     """Return a live AT-SPI accessible for a named button, or None."""
     Atspi = _gi_atspi()
 
-    def walk(acc):
+    def walk(acc, cur_path: str):
         try:
             role = (acc.get_role_name() or "").lower()
             n = acc.get_name() or ""
         except Exception:
             return None
-        if "button" in role and n == name:
+        if "button" in role and n == name and (path is None or cur_path == path):
             return acc
         try:
             for i in range(acc.get_child_count()):
                 child = acc.get_child_at_index(i)
                 if child is None:
                     continue
-                hit = walk(child)
+                hit = walk(child, f"{cur_path}/{i}")
                 if hit is not None:
                     return hit
         except Exception:
@@ -214,19 +279,73 @@ def find_button(name: str, app_name: str | None = None):
         app = desktop.get_child_at_index(i)
         if app is None:
             continue
+        if not _app_pid_ok(app, pid):
+            continue
         label = app.get_name() or ""
         if app_name and app_name.lower() not in label.lower():
             continue
-        hit = walk(app)
+        hit = walk(app, label)
         if hit is not None:
             return hit
     return None
 
 
-def click_button(name: str, app_name: str | None = None) -> dict:
-    acc = find_button(name, app_name=app_name)
+def button_showing(acc) -> bool:
+    Atspi = _gi_atspi()
+    try:
+        states = acc.get_state_set()
+        return bool(states.contains(Atspi.StateType.SHOWING))
+    except Exception:
+        return False
+
+
+def button_center(acc) -> tuple[int, int, dict]:
+    """Return screen-space center and extents for a live accessible."""
+    Atspi = _gi_atspi()
+    ext = acc.get_extents(Atspi.CoordType.SCREEN)
+    info = {
+        "x": int(ext.x),
+        "y": int(ext.y),
+        "width": int(ext.width),
+        "height": int(ext.height),
+    }
+    if info["width"] <= 0 or info["height"] <= 0:
+        raise SystemExit(f"AT-SPI button has empty extents: {info}")
+    cx = info["x"] + info["width"] // 2
+    cy = info["y"] + info["height"] // 2
+    return cx, cy, info
+
+
+def click_button(
+    name: str,
+    app_name: str | None = None,
+    *,
+    pid: int | None = None,
+    path: str | None = None,
+    backend: str = "atspi",
+) -> dict:
+    acc = find_button(name, app_name=app_name, pid=pid, path=path)
     if acc is None:
-        raise SystemExit(f"AT-SPI button not found: {name!r}")
+        where = f" path={path!r}" if path else ""
+        pid_s = f" pid={pid}" if pid is not None else ""
+        raise SystemExit(f"AT-SPI button not found: {name!r}{where}{pid_s}")
+    if backend == "nested-pointer":
+        from nested_pointer import click as pointer_click
+
+        if not button_showing(acc):
+            raise SystemExit(f"AT-SPI button {name!r} is not showing")
+        cx, cy, extents = button_center(acc)
+        result = pointer_click(cx, cy)
+        result.update(
+            {
+                "name": name,
+                "role": "button",
+                "pid": pid,
+                "path": path,
+                "extents": extents,
+            }
+        )
+        return result
     n_actions = acc.get_n_actions()
     if n_actions < 1:
         raise SystemExit(f"AT-SPI button {name!r} has no actions")
@@ -238,6 +357,8 @@ def click_button(name: str, app_name: str | None = None) -> dict:
         "role": "button",
         "ok": bool(ok),
         "action_name": acc.get_action_name(0),
+        "pid": pid,
+        "path": path,
     }
 
 

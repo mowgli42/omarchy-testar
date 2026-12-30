@@ -41,6 +41,12 @@ Feature: Click-all SnarkSentinel accessible buttons
     When the explorer summons the panel and runs click-all
     Then each AT-SPI button is clicked once with a PNG screenshot and a log oracle check
 
+  @future
+  Scenario: Apps tab click changes the nested panel
+    Given a nested Hyprland seat with SnarkSentinel summoned on the Posture tab
+    When the explorer clicks Apps
+    Then a nested screenshot shows the Apps tab content
+
   # Future until click-all consumes the logic-audit action map.
   @validated
   Scenario: Button without an action is left unclicked

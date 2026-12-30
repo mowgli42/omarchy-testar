@@ -68,8 +68,35 @@ def require_nested_seat_for_live() -> None:
         )
 
 
+def dismiss_nested_screensaver() -> None:
+    """Stop a nested-seat screensaver so grim captures the plugin UI."""
+    if os.environ.get("OMARCHY_TESTAR_NESTED") != "1":
+        return
+    nest_wl = os.environ.get("WAYLAND_DISPLAY") or ""
+    if not nest_wl:
+        return
+    proc = subprocess.run(
+        ["pgrep", "-f", "omarchy-screensaver"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    marker = f"WAYLAND_DISPLAY={nest_wl}".encode()
+    for pid_s in proc.stdout.split():
+        try:
+            env = Path(f"/proc/{pid_s}/environ").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if marker in env:
+            try:
+                os.kill(int(pid_s), 15)
+            except OSError:
+                continue
+
+
 def capture_live_screenshot(path: Path) -> None:
     """Capture a PNG with grim; fail loudly when grim is missing (live runs only)."""
+    dismiss_nested_screensaver()
     grim = shutil.which("grim")
     if not grim:
         raise SystemExit(
@@ -78,7 +105,35 @@ def capture_live_screenshot(path: Path) -> None:
             "  Offline simulator mode does not need grim."
         )
     path.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run([grim, str(path)], capture_output=True, text=True)
+    proc = None
+    last_timeout = None
+    grim_env = os.environ.copy()
+    if nested_marked() and not allow_host_seat() and ENV_FILE.is_file():
+        for line in ENV_FILE.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("export WAYLAND_DISPLAY="):
+                grim_env["WAYLAND_DISPLAY"] = line.split("=", 1)[1].strip().strip('"').strip("'")
+                break
+    for _ in range(2):
+        try:
+            proc = subprocess.run(
+                [grim, str(path)],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                env=grim_env,
+            )
+            last_timeout = None
+            break
+        except subprocess.TimeoutExpired as exc:
+            last_timeout = exc
+    if last_timeout is not None:
+        raise SystemExit(
+            "live-seat: grim timed out.\n"
+            "  Nested grim needs the nested compositor window visible on the host.\n"
+            "  Focus the workspace that holds the nested Hyprland window, then retry.\n"
+            f"  WAYLAND_DISPLAY={os.environ.get('WAYLAND_DISPLAY', '')!r}"
+        ) from last_timeout
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
         raise SystemExit(

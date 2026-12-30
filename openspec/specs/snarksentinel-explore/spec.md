@@ -53,7 +53,7 @@ The explorer SHALL inspect SnarkSentinel-shaped JSONL logs after each click. A c
 
 ### Requirement: Live plugin seat
 
-The explorer SHALL summon `io.github.mowgli42.snarksentinel` in a nested Omarchy seat, read buttons from AT-SPI, click with ydotool, capture real screenshots, and watch journald / SnarkSentinel JSONL.
+The explorer SHALL summon `io.github.mowgli42.snarksentinel` in a nested Omarchy seat, read buttons from AT-SPI, click nested extents with a Wayland virtual pointer, capture real screenshots, and watch journald / SnarkSentinel JSONL.
 
 #### Scenario: Live click-all against snarksentinel panel
 - **Tag:** Future

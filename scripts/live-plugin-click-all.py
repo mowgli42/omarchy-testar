@@ -11,7 +11,9 @@ Host-shell summons (discouraged) require an explicit opt-in:
   OMARCHY_TESTAR_ALLOW_HOST_SEAT=1 /usr/bin/python3 scripts/live-plugin-click-all.py ...
 
 Discovers interactive buttons from the live AT-SPI tree (deterministic order,
-cycle/depth bounds). Screenshots require grim. Fails on crash-shaped log lines.
+cycle/depth bounds). Nested runs click with a Wayland virtual pointer at the
+button extents so MouseArea controls actually activate. Screenshots require
+grim. Fails on crash-shaped log lines.
 """
 
 from __future__ import annotations
@@ -27,8 +29,20 @@ ROOT = Path(__file__).resolve().parents[1]
 SIM = ROOT / "sim"
 sys.path.insert(0, str(SIM))
 
-from atspi import click_button, discover_interactive_actions, scrape_live  # noqa: E402
-from live_seat import capture_live_screenshot, require_nested_seat_for_live  # noqa: E402
+from atspi import (  # noqa: E402
+    button_showing,
+    click_button,
+    discover_interactive_actions,
+    find_button,
+    scrape_live_nodes,
+    select_plugin_actions,
+)
+from live_seat import (  # noqa: E402
+    allow_host_seat,
+    capture_live_screenshot,
+    dismiss_nested_screensaver,
+    require_nested_seat_for_live,
+)
 from oracle import CRASH_RE, scan_log_text, write_reports  # noqa: E402
 
 MAX_CYCLES = 4
@@ -39,15 +53,35 @@ PLUGINS = {
         "out": SIM / "out" / "live-status-panel",
         "app": "quickshell",
         "must_include": {"Status", "Refresh", "Close"},
+        "launchers": {"Status"},
+        "include_panels": {"Status panel"},
+        "exclude_panels": set(),
+        "exclude_names": set(),
+        "open_launcher": True,
         "logs": [],
     },
     "io.github.mowgli42.snarksentinel": {
         "out": SIM / "out" / "live-snarksentinel",
         "app": "quickshell",
         "must_include": set(),
+        "launchers": {"SnarkSentinel"},
+        "include_panels": set(),
+        "exclude_panels": {"Status panel"},
+        "exclude_names": {"Status", "Refresh"},
+        "open_launcher": False,
         "logs": [Path.home() / ".local/share/snarksentinel/logs"],
     },
 }
+
+
+def nested_shell_pid() -> int | None:
+    raw = (os.environ.get("OMARCHY_TESTAR_NESTED_SHELL_PID") or "").strip()
+    if not raw:
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
 
 
 def sh(*args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -92,31 +126,83 @@ def scan_logs(dirs: list[Path]) -> str | None:
     return None
 
 
+def plugin_actions(cfg: dict, pid: int | None) -> list[dict]:
+    nodes = scrape_live_nodes(cfg["app"], pid=pid)
+    return select_plugin_actions(
+        nodes,
+        launchers=cfg["launchers"],
+        include_panels=cfg["include_panels"],
+        exclude_panels=cfg["exclude_panels"],
+        exclude_names=cfg["exclude_names"],
+    )
+
+
+def showing_actions(cfg: dict, pid: int | None) -> list[dict]:
+    live = plugin_actions(cfg, pid)
+    visible: list[dict] = []
+    for action in live:
+        acc = find_button(
+            action["name"],
+            app_name=cfg["app"],
+            pid=pid,
+            path=action.get("path"),
+        )
+        if acc is not None and button_showing(acc):
+            visible.append(action)
+    return visible
+
+
+def panel_showing(cfg: dict, pid: int | None) -> bool:
+    launchers = cfg["launchers"]
+    return any(a.get("name") not in launchers for a in showing_actions(cfg, pid))
+
+
 def explore_live(
-    app_filter: str,
+    cfg: dict,
     *,
+    plugin: str,
     out: Path,
     log_dirs: list[Path],
+    pid: int | None,
 ) -> list[dict]:
-    """Click discovered buttons until limits or tree exhausted."""
+    """Click discovered showing buttons until limits or tree exhausted."""
     clicked: set[str] = set()
     steps: list[dict] = []
+    app_filter = cfg["app"]
+    backend = "nested-pointer" if not allow_host_seat() else "atspi"
     for cycle in range(1, MAX_CYCLES + 1):
-        live = scrape_live(app_filter)
+        if not panel_showing(cfg, pid):
+            summon(plugin)
+            time.sleep(0.4)
+        live = showing_actions(cfg, pid)
         batch = discover_interactive_actions(
             live, clicked=clicked, max_steps=MAX_STEPS
         )
         if not batch:
             break
         print(
-            f"live-plugin: cycle {cycle} — {len(batch)} new button(s), "
+            f"live-plugin: cycle {cycle} — {len(batch)} showing button(s), "
             f"{len(clicked)} already clicked",
             flush=True,
         )
-        for action in batch:
+        clicked_this_cycle = False
+        while len(steps) < MAX_STEPS:
+            live_now = showing_actions(cfg, pid)
+            batch_now = discover_interactive_actions(
+                live_now, clicked=clicked, max_steps=MAX_STEPS
+            )
+            if not batch_now:
+                break
+            action = batch_now[0]
             name = action["name"]
             clicked.add(name)
-            result = click_button(name, app_name=app_filter)
+            result = click_button(
+                name,
+                app_name=app_filter,
+                pid=pid,
+                path=action.get("path"),
+                backend=backend,
+            )
             seq = len(steps) + 1
             rel = f"screenshots/step-{seq:03d}.png"
             capture_live_screenshot(out / rel)
@@ -136,10 +222,13 @@ def explore_live(
                 "cycle": cycle,
             }
             steps.append(step)
+            clicked_this_cycle = True
             print(f"  [{seq}] click {name!r}", flush=True)
             if fatal:
                 return steps
             time.sleep(0.35)
+        if not clicked_this_cycle:
+            break
         if len(steps) >= MAX_STEPS:
             break
     return steps
@@ -173,10 +262,29 @@ def main() -> None:
         print("session is locked; unlock before live plugin click-all", file=sys.stderr)
         raise SystemExit(1)
 
+    pid = nested_shell_pid()
+    if not allow_host_seat() and pid is None:
+        print(
+            "nested shell PID missing; start the nested seat so "
+            "OMARCHY_TESTAR_NESTED_SHELL_PID is set",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+    dismiss_nested_screensaver()
     summon(plugin)
     time.sleep(0.7)
+    if cfg.get("open_launcher"):
+        for launcher in sorted(cfg["launchers"]):
+            click_button(
+                launcher,
+                app_name=cfg["app"],
+                pid=pid,
+                backend="nested-pointer" if not allow_host_seat() else "atspi",
+            )
+            time.sleep(0.4)
 
-    steps = explore_live(cfg["app"], out=out, log_dirs=cfg["logs"])
+    steps = explore_live(cfg, plugin=plugin, out=out, log_dirs=cfg["logs"], pid=pid)
     names = {s["name"] for s in steps}
     must = cfg["must_include"]
     if must and not must.issubset(names):

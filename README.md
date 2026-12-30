@@ -39,9 +39,9 @@ python3 sim/screenshot_fallback.py                # region-map actions when AT-S
 ./scripts/nested-seat.sh smoke --config-only       # nested Hyprland config check
 ```
 
-**Do not** point `ydotool` at the host seat. See [docs/nested-seat.md](docs/nested-seat.md).
+**Do not** run `ydotool` against a live host Hyprland seat. `ydotool` writes kernel events through `/dev/uinput`; nested `WAYLAND_DISPLAY` does not isolate those events. Live host-safe clicks discover buttons with AT-SPI and click nested extents with a Wayland virtual pointer. See [docs/nested-seat.md](docs/nested-seat.md).
 
-Plugin under test: `examples/status-panel` (bar widget summons a panel). SnarkSentinel click-all uses `sim/fixtures/snarksentinel/` (frozen from `Panel.qml` / `BarWidget.qml`). Live `omarchy-shell` summon is not run here.
+Plugin under test: `examples/status-panel` (bar widget summons a panel). SnarkSentinel click-all uses `sim/fixtures/snarksentinel/` (frozen from `Panel.qml` / `BarWidget.qml`). Live summon runs against the nested Omarchy shell started by `scripts/nested-seat.sh start`.
 
 **Buttons live in QML**, but the explorer does not parse a script of clicks. It derives `role=button` actions (from `Accessible.name` or `Button.text`), clicks each reachable name once, writes a screenshot after every click, then checks JSONL for crash-shaped lines.
 

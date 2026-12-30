@@ -2,9 +2,10 @@
 """Input actuator scoped to the nested seat.
 
 Backends:
-  atspi   — invoke the button's AT-SPI action (no host uinput; preferred until
-            ydotoold has /dev/uinput access)
-  ydotool — absolute pointer click (requires ydotoold + uinput permissions)
+  atspi          — invoke the button's AT-SPI action (does not hit MouseArea)
+  nested-pointer — AT-SPI extents + nested zwlr_virtual_pointer click
+  ydotool        — absolute pointer click via ydotoold + /dev/uinput.
+                   Nested WAYLAND_DISPLAY does not isolate those kernel events.
 
 Refuses the host seat unless OMARCHY_TESTAR_ALLOW_HOST_SEAT=1.
 Never calls xdotool.
@@ -101,9 +102,9 @@ def main() -> None:
     parser.add_argument("--live", action="store_true")
     parser.add_argument(
         "--backend",
-        choices=("atspi", "ydotool"),
+        choices=("atspi", "nested-pointer", "ydotool"),
         default="atspi",
-        help="atspi (default) or ydotool",
+        help="atspi (default), nested-pointer, or ydotool",
     )
     parser.add_argument("--name", default="Probe", help="AT-SPI button name")
     parser.add_argument("--app", help="Optional AT-SPI application name filter")
@@ -135,6 +136,18 @@ def main() -> None:
         step = click_ydotool(args.x, args.y)
         step["name"] = args.name
         step["role"] = "button"
+    elif args.backend == "nested-pointer":
+        if "gi" not in sys.modules:
+            try:
+                import gi  # noqa: F401
+            except ImportError:
+                raise SystemExit(
+                    "actuator nested-pointer backend needs GI. Re-run with:\n"
+                    "  /usr/bin/python3 sim/actuator.py --live --backend nested-pointer --name Probe"
+                )
+        from atspi import click_button
+
+        step = click_button(args.name, app_name=args.app, backend="nested-pointer")
     else:
         # Prefer system Python GI stack for AT-SPI.
         if "gi" not in sys.modules:
@@ -166,7 +179,12 @@ def main() -> None:
         "title": nest_after.get("title"),
     }
     # Host should still be focusing the nested aquamarine window (or unchanged).
-    step["host_injection"] = "none-atspi" if args.backend == "atspi" else "ydotool-uinput"
+    if args.backend == "atspi":
+        step["host_injection"] = "none-atspi"
+    elif args.backend == "nested-pointer":
+        step["host_injection"] = "none-nested-virtual-pointer"
+    else:
+        step["host_injection"] = "ydotool-uinput"
     (OUT / "last-click.json").write_text(json.dumps(step, indent=2) + "\n")
     print(json.dumps(step, indent=2))
     if args.backend == "atspi" and not step.get("ok", True):
