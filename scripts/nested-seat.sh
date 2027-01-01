@@ -20,8 +20,15 @@ die() { echo "nested-seat: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing $1"; }
 
 verify_config() {
-  need Hyprland
+  local config_only="${1:-0}"
   [[ -f "$CONF" ]] || die "missing config $CONF"
+  if ! command -v Hyprland >/dev/null 2>&1; then
+    if [[ "$config_only" -eq 1 ]]; then
+      echo "nested-seat: config present ($CONF)"
+      return 0
+    fi
+    die "missing Hyprland"
+  fi
   if Hyprland --verify-config -c "$CONF" >/dev/null 2>&1; then
     echo "nested-seat: config ok ($CONF)"
     return 0
@@ -133,7 +140,7 @@ smoke() {
   if [[ "${1:-}" == "--config-only" ]]; then
     config_only=1
   fi
-  verify_config
+  verify_config "$config_only"
   if [[ "$config_only" -eq 1 ]]; then
     echo "nested-seat: smoke config-only ok"
     return 0
