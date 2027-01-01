@@ -7,19 +7,45 @@ Shared health pack lives in `.cursor/skills/` and `.cursor/rules/`; follow those
 
 ## Commands
 
+**Setup** — Python 3.12+; fixture sim is stdlib-only (no `requirements.txt`). Optional tooling per `openspec/WORKFLOW.md`:
+
 ```bash
-python3 sim/explore.py                               # generic fixture walk
-python3 sim/plugin_ui.py                             # Omarchy plugin manifest + panel controls
-python3 sim/snarksentinel_click.py                   # click-all SnarkSentinel buttons + crash-log oracle
-python3 sim/snarksentinel_click.py --inject-crash    # expect failed CTRF + oracle/crash-log in findings.sarif
-python3 sim/snarksentinel_click.py --scrape ../snarksentinel/omarchy-plugin
-python3 sim/replay.py --sequence sim/out/sequence.jsonl --app sim/fixture_app.json
-python3 sim/atspi.py                                 # fixture AT-SPI tree -> button actions
-./scripts/nested-seat.sh smoke --config-only         # nested Hyprland config check
-bash scripts/scan-secrets.sh .                       # secrets gate (CI: .github/workflows/secrets.yml)
+git clone https://github.com/mowgli42/omarchy-testar.git && cd omarchy-testar
+python3 --version
+bd ready                    # after `bd init` (beads in `.beads/`)
+npx @fission-ai/openspec validate <change-id> --strict
 ```
 
-Outputs land in `sim/out/` (sequence JSONL, `screenshots/step-*.svg`, `ctrf.json`, `findings.sarif`, `walk.html`). Demo steps: `DEMO.md`. CI runs `.github/workflows/sim.yml`.
+**Run** (fixture explorers; artifacts under `sim/out/`):
+
+```bash
+python3 sim/explore.py
+python3 sim/plugin_ui.py
+python3 sim/snarksentinel_click.py
+python3 sim/snarksentinel_click.py --scrape ../snarksentinel/omarchy-plugin
+python3 sim/replay.py --sequence sim/out/sequence.jsonl --app sim/fixture_app.json
+python3 sim/atspi.py --fixture sim/fixtures/atspi_tree.json
+./scripts/nested-seat.sh start    # live nested seat only; needs Hyprland + display
+```
+
+**Test** (parity with `.github/workflows/sim.yml` job `explore`):
+
+```bash
+./scripts/nested-seat.sh smoke --config-only
+python3 sim/atspi.py --fixture sim/fixtures/atspi_tree.json
+python3 sim/explore.py && python3 sim/plugin_ui.py && python3 sim/snarksentinel_click.py
+python3 sim/replay.py --sequence sim/out/sequence.jsonl --app sim/fixture_app.json
+python3 sim/replay.py --sequence sim/out/snarksentinel/sequence.jsonl --app sim/fixtures/snarksentinel/app.json
+python3 sim/snarksentinel_click.py --inject-crash; test $? -ne 0
+```
+
+**Lint** — no in-tree Python formatter; required gates:
+
+```bash
+bash scripts/scan-secrets.sh .
+```
+
+Human demo walkthrough: `DEMO.md`. Report bundle: `ctrf.json`, `junit.xml`, `findings.sarif`, `sequence.jsonl`, `screenshots/` under `sim/out/`.
 
 ## Hard prohibitions
 
@@ -41,7 +67,7 @@ Outputs land in `sim/out/` (sequence JSONL, `screenshots/step-*.svg`, `ctrf.json
 | Plugin UI (`sim/plugin_ui.py`, `examples/status-panel/`) | `python3 sim/plugin_ui.py`; expect summon, Refresh, Close in `sim/out/plugin-sequence.jsonl` |
 | SnarkSentinel click-all (`sim/snarksentinel_click.py`) | run plain and with `--inject-crash`; crash run must fail CTRF and list `oracle/crash-log` |
 | AT-SPI / selectors (`sim/atspi.py`, `sim/policy.py`) | `python3 sim/atspi.py`; widget identity still maps to AT-SPI roles |
-| Nested seat (`scripts/nested-seat.sh`, `seat/nested/`) | `./scripts/nested-seat.sh smoke --config-only` |
+| Nested seat (`scripts/nested-seat.sh`, `seat/nested/`) | `./scripts/nested-seat.sh smoke --config-only` (CI headless: checks `seat/nested/hyprland.conf`; Hyprland binary optional) |
 | Spec | matching `features/*.feature` + `openspec/specs/` still true |
 | Secrets | `bash scripts/scan-secrets.sh .` passes |
 
@@ -60,6 +86,14 @@ Outputs land in `sim/out/` (sequence JSONL, `screenshots/step-*.svg`, `ctrf.json
 - Oracle — the check that decides pass/fail after an action (for example crash-shaped JSONL lines).
 - Nested seat — a separate Hyprland instance used for input; never the host seat.
 - CTRF / JUnit / SARIF — canonical report, CI export, findings export.
+
+## Good / bad
+
+Bad: add a shell script under `scripts/` that hard-codes SnarkSentinel button names and replays them.
+Good: `python3 sim/snarksentinel_click.py` derives `role=button` from `sim/fixtures/snarksentinel/` (or `--scrape` on SnarkSentinel QML) and visits each name once.
+
+Bad: `ydotool click …` against the host `WAYLAND_DISPLAY`.
+Good: `./scripts/nested-seat.sh run -- ydotool …` inside the nested seat (`docs/nested-seat.md`).
 
 ## Borrowed patterns
 
